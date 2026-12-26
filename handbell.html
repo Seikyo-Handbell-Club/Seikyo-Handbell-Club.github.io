@@ -3570,8 +3570,7 @@ onAuthStateChanged(
     /* ログインしただけでは衣装を付与しない。
        衣装は「部活参加3回ごと」の条件を満たした場合だけ付与する。
        旧「今日のプレゼント」はコレクションと別管理で誤解を招くため、自動実行しない。 */
-    /* 欠席連絡のない部活日分の未取得衣装をまとめて付与 */
-    await awardAttendanceCostumes();
+    /* 衣装の参加回数判定は、画面表示を止めずにバックグラウンドで実行する。 */
 
     /* 実際に表示される今日の衣装だけをコレクションに記録 */
     acquireTodayCharacterCostume();
@@ -3588,6 +3587,9 @@ onAuthStateChanged(
         if(loginImageProcessingUid === loginUid) loginImageProcessingUid = null;
       }
     }
+
+    /* 画面とログイン後の処理が整ってから、参加衣装の判定を開始する。 */
+    if(currentUser?.uid === loginUid) void awardAttendanceCostumes(true);
 
   }
 );
@@ -7404,6 +7406,20 @@ function attendanceCostumeScheduleKey(date, schedule, index){
   return `${date}__${identity || "schedule"}__${index}`;
 }
 
+function showAttendanceCostumeStatus(message, isError=false){
+  let status = $("attendanceCostumeStatus");
+  if(!status){
+    status = document.createElement("div");
+    status.id = "attendanceCostumeStatus";
+    status.style.cssText = "position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:2147483645;max-width:calc(100vw - 32px);padding:10px 15px;border-radius:999px;background:#243247;color:#fff;font-size:13px;font-weight:700;box-shadow:0 4px 18px rgba(0,0,0,.2);text-align:center;";
+    document.body.appendChild(status);
+  }
+  status.textContent = message;
+  status.style.background = isError ? "#9b3434" : "#243247";
+  if(status._hideTimer) clearTimeout(status._hideTimer);
+  status._hideTimer = setTimeout(()=>status.remove(),3500);
+}
+
 function showAttendanceCostumeGift(itemId){
   const item = getCollectionItem(itemId);
   if(!item) return;
@@ -7446,7 +7462,7 @@ function showAttendanceCostumeGift(itemId){
   overlay.addEventListener("click",e=>{ if(e.target === overlay) close(); });
 }
 
-async function awardAttendanceCostumes(){
+async function awardAttendanceCostumes(showStatus=false){
   if(attendanceCostumeTimer === null){
     attendanceCostumeTimer = setInterval(() => {
       if(currentUser && profile) awardAttendanceCostumes();
@@ -7454,7 +7470,9 @@ async function awardAttendanceCostumes(){
   }
   if(attendanceCostumeProcessing || !currentUser || !profile) return;
   attendanceCostumeProcessing = true;
+  const processStartedAt = performance.now();
   const uid = currentUser.uid;
+  if(showStatus) showAttendanceCostumeStatus("衣装を確認中...");
   const debug = {"処理段階":"開始", "ログインUID":uid, "実行時刻":new Date().toLocaleString("ja-JP")};
   try{
     debug["処理段階"] = "Firebaseから会員・予定・連絡・参加記録を取得中";
@@ -7474,6 +7492,7 @@ async function awardAttendanceCostumes(){
     if(!memberData.attendanceCostumeStartDate){
       debug["処理段階"] = "初回開始日を初期化（今回は報酬判定なし）";
       await update(memberRef,{attendanceCostumeStartDate:today,attendanceCostumeAttendanceInitialized:true});
+      if(showStatus) showAttendanceCostumeStatus("衣装チェック完了（初回設定）");
       return;
     }
     const startDate = String(memberData.attendanceCostumeStartDate);
@@ -7535,7 +7554,10 @@ async function awardAttendanceCostumes(){
         if(unlockAt === null){ debugBadTime++; continue; }
         if(now < unlockAt){ debugNotYetUnlocked++; continue; }
         debugEligibleSchedules++;
-        await addSession(date,schedule,i,false);
+        const sessionKey = attendanceCostumeScheduleKey(date,schedule,i);
+        // すでに参加記録がある予定は再トランザクションしない。
+        // これによりログインのたびに過去の全参加予定へ通信する処理を避ける。
+        if(!counted[sessionKey]) await addSession(date,schedule,i,false);
       }
     }
 
@@ -7568,6 +7590,9 @@ async function awardAttendanceCostumes(){
     debug["参加履歴の合計候補"] = participation.length;
     debug["新しい参加回数（今回の判定対象）"] = participation.filter(item => !item.legacy && !item.oldDate && item.availableAt).length;
     const rewardsRef = ref(db,`members/${uid}/attendanceCostumeRewards`);
+    // 報酬一覧は一括取得し、報酬ごとの個別getをなくす。
+    const rewardsSnap = await get(rewardsRef);
+    const rewards = rewardsSnap.exists() ? (rewardsSnap.val() || {}) : {};
     // 報酬は「新しい参加予定3件ごとに1着」。同じ日の複数予定も各1件として数える。
     // 3・6・9件目に対応する予定キーだけを、今回の有効な報酬キーとして扱う。
     let newParticipationCount = 0;
@@ -7578,19 +7603,19 @@ async function awardAttendanceCostumes(){
       if(newParticipationCount % 3 === 0){
         validRewardItems.push({...item, attendanceCount:newParticipationCount});
         const rewardRef = ref(db,`members/${uid}/attendanceCostumeRewards/${item.key}`);
-        const existingReward = await get(rewardRef);
-        if(!existingReward.exists()){
-          await runTransaction(rewardRef,current => current || {activityDate:item.date,attendanceCount:newParticipationCount,availableAt:item.availableAt,status:"pending",createdAt:Date.now()});
-        }else{
-          const existing = existingReward.val() || {};
-          if(existing.status !== "awarded" && existing.status !== "processing" && Number(existing.availableAt) !== item.availableAt) await update(rewardRef,{availableAt:item.availableAt,attendanceCount:newParticipationCount});
+        const existing = rewards[item.key] || null;
+        if(!existing){
+          const created = {activityDate:item.date,attendanceCount:newParticipationCount,availableAt:item.availableAt,status:"pending",createdAt:Date.now()};
+          const result = await runTransaction(rewardRef,current => current || created);
+          rewards[item.key] = result.snapshot && result.snapshot.exists() ? result.snapshot.val() : created;
+        }else if(existing.status !== "awarded" && existing.status !== "processing" && Number(existing.availableAt) !== item.availableAt){
+          await update(rewardRef,{availableAt:item.availableAt,attendanceCount:newParticipationCount});
+          rewards[item.key] = {...existing,availableAt:item.availableAt,attendanceCount:newParticipationCount};
         }
       }
     }
     const validRewardKeys = new Set(validRewardItems.map(item => item.key));
 
-    const rewardsSnap = await get(rewardsRef);
-    const rewards = rewardsSnap.exists() ? (rewardsSnap.val() || {}) : {};
     // 以前の不具合で3回未満の予定にも作られた未処理報酬は、再付与しないよう無効化する。
     // 既に awarded の履歴・コレクションは自動削除せず、ユーザーのデータを壊さない。
     for(const [key,value] of Object.entries(rewards)){
@@ -7699,6 +7724,10 @@ async function awardAttendanceCostumes(){
       updateCollectionMiniCount();
       if(newlyAwardedItemIds.length) showAttendanceCostumeGift(newlyAwardedItemIds[0]);
       if($("collectionView") && !$("collectionView").classList.contains("hidden")) await renderCollection();
+    }else if(showStatus){
+      const count = participation.filter(item => !item.legacy && !item.oldDate && item.availableAt).length;
+      const seconds = ((performance.now()-processStartedAt)/1000).toFixed(1);
+      showAttendanceCostumeStatus(`衣装チェック完了（参加回数 ${count}回・${seconds}秒）`);
     }
   }catch(e){
     debug["処理段階"] = "エラーで停止";
@@ -7706,6 +7735,7 @@ async function awardAttendanceCostumes(){
     debug["エラーメッセージ"] = e && e.message ? e.message : String(e);
     debug["エラー詳細"] = e && e.stack ? e.stack : "stackなし";
     console.error("参加衣装の付与に失敗しました",e);
+    if(showStatus) showAttendanceCostumeStatus("衣装チェックに失敗しました。時間をおいて再度お試しください。",true);
   }finally{
     attendanceCostumeProcessing = false;
   }
