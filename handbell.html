@@ -7406,20 +7406,6 @@ function attendanceCostumeScheduleKey(date, schedule, index){
   return `${date}__${identity || "schedule"}__${index}`;
 }
 
-function showAttendanceCostumeStatus(message, isError=false){
-  let status = $("attendanceCostumeStatus");
-  if(!status){
-    status = document.createElement("div");
-    status.id = "attendanceCostumeStatus";
-    status.style.cssText = "position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:2147483645;max-width:calc(100vw - 32px);padding:10px 15px;border-radius:999px;background:#243247;color:#fff;font-size:13px;font-weight:700;box-shadow:0 4px 18px rgba(0,0,0,.2);text-align:center;";
-    document.body.appendChild(status);
-  }
-  status.textContent = message;
-  status.style.background = isError ? "#9b3434" : "#243247";
-  if(status._hideTimer) clearTimeout(status._hideTimer);
-  status._hideTimer = setTimeout(()=>status.remove(),3500);
-}
-
 function showAttendanceCostumeGift(itemId){
   const item = getCollectionItem(itemId);
   if(!item) return;
@@ -7472,7 +7458,7 @@ async function awardAttendanceCostumes(showStatus=false){
   attendanceCostumeProcessing = true;
   const processStartedAt = performance.now();
   const uid = currentUser.uid;
-  if(showStatus) showAttendanceCostumeStatus("衣装を確認中...");
+
   const debug = {"処理段階":"開始", "ログインUID":uid, "実行時刻":new Date().toLocaleString("ja-JP")};
   try{
     debug["処理段階"] = "Firebaseから会員・予定・連絡・参加記録を取得中";
@@ -7492,7 +7478,7 @@ async function awardAttendanceCostumes(showStatus=false){
     if(!memberData.attendanceCostumeStartDate){
       debug["処理段階"] = "初回開始日を初期化（今回は報酬判定なし）";
       await update(memberRef,{attendanceCostumeStartDate:today,attendanceCostumeAttendanceInitialized:true});
-      if(showStatus) showAttendanceCostumeStatus("衣装チェック完了（初回設定）");
+
       return;
     }
     const startDate = String(memberData.attendanceCostumeStartDate);
@@ -7727,7 +7713,7 @@ async function awardAttendanceCostumes(showStatus=false){
     }else if(showStatus){
       const count = participation.filter(item => !item.legacy && !item.oldDate && item.availableAt).length;
       const seconds = ((performance.now()-processStartedAt)/1000).toFixed(1);
-      showAttendanceCostumeStatus(`衣装チェック完了（参加回数 ${count}回・${seconds}秒）`);
+
     }
   }catch(e){
     debug["処理段階"] = "エラーで停止";
@@ -7735,7 +7721,7 @@ async function awardAttendanceCostumes(showStatus=false){
     debug["エラーメッセージ"] = e && e.message ? e.message : String(e);
     debug["エラー詳細"] = e && e.stack ? e.stack : "stackなし";
     console.error("参加衣装の付与に失敗しました",e);
-    if(showStatus) showAttendanceCostumeStatus("衣装チェックに失敗しました。時間をおいて再度お試しください。",true);
+
   }finally{
     attendanceCostumeProcessing = false;
   }
@@ -8584,7 +8570,6 @@ const welcomeStartButton = $("welcomeStartButton");
 if(welcomeStartButton){
   welcomeStartButton.addEventListener("click", closeWelcomeOverlay);
 }
-
 
 </script>
 
