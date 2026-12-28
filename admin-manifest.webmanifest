@@ -1,8 +1,8 @@
 {
   "id": "./admin.html",
-  "name": "ハンドベル部管理",
-  "short_name": "ハンドベル部管理",
-  "description": "清教学園ハンドベル部 管理者設定",
+  "name": "【管理】ハンドベル部",
+  "short_name": "【管理】ハンドベル部",
+  "description": "清教学園ハンドベル部 管理者サイト",
   "start_url": "./admin.html",
   "scope": "./",
   "display": "standalone",
